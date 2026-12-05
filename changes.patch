@@ -1,0 +1,2064 @@
+diff --git a/Telegram/Telegram-iOS/en.lproj/Localizable.strings b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
+index 0c6e4e28..2f3c8a59 100644
+--- a/Telegram/Telegram-iOS/en.lproj/Localizable.strings
++++ b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
+@@ -12475,6 +12475,7 @@ Sorry for the inconvenience.";
+ "BusinessLink.AlertTextLimitText" = "The message text limit is 4096 characters";
+ 
+ "Chat.SendMessageMenu.EditMessage" = "Edit Message";
++"Chat.SendMessageMenu.VideoPrompter" = "Video Prompter";
+ 
+ "Story.ViewLink" = "Open Link";
+ 
+diff --git a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift
+index 8cc6b14c..e63c8e64 100644
+--- a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift
++++ b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageActionSheetController.swift
+@@ -91,7 +91,8 @@ public func makeChatSendMessageActionSheetController(
+     reactionItems: [ReactionItem]? = nil,
+     availableMessageEffects: AvailableMessageEffects? = nil,
+     isPremium: Bool = false,
+-    richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil
++    richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil,
++    videoPrompter: (() -> Void)? = nil
+ ) -> ChatSendMessageActionSheetController {
+     return ChatSendMessageContextScreen(
+         initialData: initialData,
+@@ -113,6 +114,7 @@ public func makeChatSendMessageActionSheetController(
+         reactionItems: reactionItems,
+         availableMessageEffects: availableMessageEffects,
+         isPremium: isPremium,
+-        richTextPreview: richTextPreview
++        richTextPreview: richTextPreview,
++        videoPrompter: videoPrompter
+     )
+ }
+diff --git a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift
+index 995dd3f3..fa7ecca8 100644
+--- a/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift
++++ b/submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift
+@@ -98,6 +98,7 @@ final class ChatSendMessageContextScreenComponent: Component {
+     let availableMessageEffects: AvailableMessageEffects?
+     let isPremium: Bool
+     let richTextPreview: ChatSendMessageContextScreenRichTextPreview?
++    let videoPrompter: (() -> Void)?
+ 
+     init(
+         initialData: ChatSendMessageContextScreen.InitialData,
+@@ -119,7 +120,8 @@ final class ChatSendMessageContextScreenComponent: Component {
+         reactionItems: [ReactionItem]?,
+         availableMessageEffects: AvailableMessageEffects?,
+         isPremium: Bool,
+-        richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil
++        richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil,
++        videoPrompter: (() -> Void)? = nil
+     ) {
+         self.initialData = initialData
+         self.context = context
+@@ -141,6 +143,7 @@ final class ChatSendMessageContextScreenComponent: Component {
+         self.availableMessageEffects = availableMessageEffects
+         self.isPremium = isPremium
+         self.richTextPreview = richTextPreview
++        self.videoPrompter = videoPrompter
+     }
+ 
+     static func ==(lhs: ChatSendMessageContextScreenComponent, rhs: ChatSendMessageContextScreenComponent) -> Bool {
+@@ -619,6 +622,24 @@ final class ChatSendMessageContextScreenComponent: Component {
+                         }
+                     )))
+                 }
++                if component.videoPrompter != nil && textString.length != 0 {
++                    items.append(.action(ContextMenuActionItem(
++                        id: AnyHashable("videoPrompter"),
++                        text: environment.strings.Chat_SendMessageMenu_VideoPrompter,
++                        icon: { theme in
++                            // The input panel's 30pt icon, at the menu icons' 24pt.
++                            return generateTintedImage(image: generateScaledImage(image: UIImage(bundleImageName: "Chat/Input/Text/IconVideo"), size: CGSize(width: 24.0, height: 24.0), opaque: false), color: theme.contextMenu.primaryColor)
++                        }, action: { [weak self] _, _ in
++                            guard let self, let component = self.component else {
++                                return
++                            }
++                            self.animateOutToEmpty = true
++                            
++                            component.videoPrompter?()
++                            self.environment?.controller()?.dismiss()
++                        }
++                    )))
++                }
+                 if canMakePaidContent {
+                     let title: String
+                     let titleLayout: ContextMenuActionItemTextLayout
+@@ -1517,7 +1538,8 @@ public class ChatSendMessageContextScreen: ViewControllerComponentContainer, Cha
+         reactionItems: [ReactionItem]?,
+         availableMessageEffects: AvailableMessageEffects?,
+         isPremium: Bool,
+-        richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil
++        richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil,
++        videoPrompter: (() -> Void)? = nil
+     ) {
+         self.context = context
+ 
+@@ -1543,7 +1565,8 @@ public class ChatSendMessageContextScreen: ViewControllerComponentContainer, Cha
+                 reactionItems: reactionItems,
+                 availableMessageEffects: availableMessageEffects,
+                 isPremium: isPremium,
+-                richTextPreview: richTextPreview
++                richTextPreview: richTextPreview,
++                videoPrompter: videoPrompter
+             ),
+             navigationBarAppearance: .none,
+             statusBarStyle: .none,
+diff --git a/submodules/Display/Source/DeviceMetrics.swift b/submodules/Display/Source/DeviceMetrics.swift
+index 7fa38a6e..4ad01d97 100644
+--- a/submodules/Display/Source/DeviceMetrics.swift
++++ b/submodules/Display/Source/DeviceMetrics.swift
+@@ -516,8 +516,12 @@ public enum DeviceMetrics: CaseIterable, Equatable {
+         case .iPhone16Pro, .iPhone16ProMax:
+             size = CGSize(width: 126.0, height: 112.0 / 3.0)
+             top = 41.0 / 3.0
+-        case .iPhone18Pro, .iPhone18ProMax:
+-            // Temporarily use the iPhone 16 Pro / Pro Max cutout geometry.
++        case .iPhone18Pro:
++            // Measured on the iPhone 18 Pro simulator (iOS 27.0): the island's edges cover a quarter of a pixel.
++            size = CGSize(width: 284.5 / 3.0, height: 110.5 / 3.0)
++            top = 41.75 / 3.0
++        case .iPhone18ProMax:
++            // Temporarily use the iPhone 16 Pro Max cutout geometry.
+             size = CGSize(width: 126.0, height: 112.0 / 3.0)
+             top = 41.0 / 3.0
+         case .iPhoneAir:
+diff --git a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraLayout.swift b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraLayout.swift
+index 5f0464a2..73e51f8f 100644
+--- a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraLayout.swift
++++ b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraLayout.swift
+@@ -19,6 +19,20 @@ func videoMessageCameraPreviewFrameAbovePanel(frame: CGRect, bandMinX: CGFloat,
+     return CGRect(origin: CGPoint(x: x, y: maxY - side), size: CGSize(width: side, height: side))
+ }
+ 
++/// How long after content opening at the top of the screen (the teleprompter) the round preview starts to come in.
++let videoMessageCameraPreviewDelayBelowTopContent: Double = 0.12
++
++/// The round preview kept below content that covers the top of the screen down to `minY` (the teleprompter): it moves
++/// down as little as needed, and shrinks, centred where it was, only when it would then reach below `maxY`. A circle
++/// that already starts below the content keeps `frame`.
++func videoMessageCameraPreviewFrameBelowTopContent(frame: CGRect, minY: CGFloat, maxY: CGFloat) -> CGRect {
++    if frame.minY >= minY {
++        return frame
++    }
++    let side = max(0.0, min(frame.width, maxY - minY))
++    return CGRect(origin: CGPoint(x: frame.minX + floorToScreenPixels((frame.width - side) / 2.0), y: minY), size: CGSize(width: side, height: side))
++}
++
+ /// The part of the right edge the trailing buttons' column in the rows `minY..maxY` keeps clear of: on iPhone Duo the
+ /// side strip where its corner block reaches the rows (folded portrait's status corner is 170pt tall, so the view-once
+ /// button above a bot keyboard's panel would sit under the clock), else none, as before on every other device.
+@@ -60,3 +74,46 @@ func videoMessageCameraPreviewClaimsTouch(point: CGPoint, bounds: CGRect, overIn
+     let dy = point.y - bounds.midY
+     return dx * dx + dy * dy <= radius * radius
+ }
++
++/// Where the chat's input panel rests at the bottom of the screen, with neither a keyboard nor an input node: the
++/// chat keeps it 8pt above the bottom inset.
++func videoMessageCameraRestingPanelTop(layoutHeight: CGFloat, intrinsicBottomInset: CGFloat, inputPanelHeight: CGFloat) -> CGFloat {
++    return layoutHeight - intrinsicBottomInset - inputPanelHeight - 8.0
++}
++
++/// The height of the screen's container, which ends where the chat's input panel begins: the panel's top as it was
++/// when recording began, or, once the keyboard that panel stood on is gone, where the panel rests without it. The
++/// teleprompter opens with the keyboard up, so it always ends up in the second case, and gets the frame an ordinary
++/// recording has only as long as the chat hands over the panel's one-line frame, not the one it had with the script.
++func videoMessageCameraContainerHeight(layoutHeight: CGFloat, intrinsicBottomInset: CGFloat, inputHeight: CGFloat, additionalBottomInset: CGFloat, inputPanelFrame: CGRect, hasInputNode: Bool) -> CGFloat {
++    if inputPanelFrame.minY < layoutHeight - 100.0 && inputHeight.isZero && !hasInputNode && additionalBottomInset.isZero {
++        return videoMessageCameraRestingPanelTop(layoutHeight: layoutHeight, intrinsicBottomInset: intrinsicBottomInset, inputPanelHeight: inputPanelFrame.height)
++    }
++    return inputPanelFrame.minY
++}
++
++/// The phone placement of the round preview: as wide as the band allows (369pt at most), its centre at 40% of the
++/// height above the keyboard, and not above `statusBarHeight` (24pt without one).
++func videoMessageCameraPhonePreviewFrame(layoutSize: CGSize, statusBarHeight: CGFloat?, inputHeight: CGFloat, bandMinX: CGFloat, bandMaxX: CGFloat) -> CGRect {
++    let bandWidth = bandMaxX - bandMinX
++    let side = min(369.0, bandWidth - 24.0)
++    let availableHeight = layoutSize.height - inputHeight
++    return CGRect(origin: CGPoint(x: bandMinX + floorToScreenPixels((bandWidth - side) / 2.0), y: max(statusBarHeight ?? 0.0 + 24.0, availableHeight * 0.4 - side / 2.0)), size: CGSize(width: side, height: side))
++}
++
++/// The flip and flash buttons' distance from the left edge: wider without a keyboard on a screen without a home
++/// indicator.
++func videoMessageCameraLeadingControlSideInset(safeBottomInset: CGFloat, inputHeight: CGFloat) -> CGFloat {
++    var sideInset: CGFloat = 8.0
++    if safeBottomInset <= 32.0 && inputHeight == 0.0 {
++        sideInset += 18.0
++    }
++    return sideInset
++}
++
++/// The flip button, then the flash button 11pt to its right, both 8pt above the bottom of the container.
++func videoMessageCameraLeadingControlCenters(containerHeight: CGFloat, sideInset: CGFloat, flipSize: CGSize, flashSize: CGSize) -> (flip: CGPoint, flash: CGPoint) {
++    let flip = CGPoint(x: flipSize.width / 2.0 + sideInset, y: containerHeight - flipSize.height / 2.0 - 8.0)
++    let flash = CGPoint(x: flipSize.width + sideInset + flashSize.width / 2.0 + 11.0, y: containerHeight - flashSize.height / 2.0 - 8.0)
++    return (flip, flash)
++}
+diff --git a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
+index 3d84d7ad..d8dee95a 100644
+--- a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
++++ b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Sources/VideoMessageCameraScreen.swift
+@@ -560,10 +560,7 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
+             let state = context.state
+             let availableSize = context.component.containerSize
+             
+-            var sideInset: CGFloat = 8.0
+-            if component.safeInsets.bottom <= 32.0 && environment.inputHeight == 0.0 {
+-                sideInset += 18.0
+-            }
++            let sideInset = videoMessageCameraLeadingControlSideInset(safeBottomInset: component.safeInsets.bottom, inputHeight: environment.inputHeight)
+             
+             state.cameraState = component.cameraState
+             
+@@ -658,13 +655,14 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
+                     transition: context.transition
+                 )
+                 
++                let flipButtonCenter = videoMessageCameraLeadingControlCenters(containerHeight: availableSize.height, sideInset: sideInset, flipSize: flipButton.size, flashSize: .zero).flip
+                 context.add(flipButtonBackground
+-                    .position(CGPoint(x: flipButton.size.width / 2.0 + sideInset, y: availableSize.height - flipButton.size.height / 2.0 - 8.0))
++                    .position(flipButtonCenter)
+                     .appear(.default(scale: true, alpha: true))
+                     .disappear(.default(scale: true, alpha: true))
+                 )
+                 context.add(flipButton
+-                    .position(CGPoint(x: flipButton.size.width / 2.0 + sideInset, y: availableSize.height - flipButton.size.height / 2.0 - 8.0))
++                    .position(flipButtonCenter)
+                     .appear(.default(scale: true, alpha: true))
+                     .disappear(.default(scale: true, alpha: true))
+                 )
+@@ -737,14 +735,15 @@ private final class VideoMessageCameraScreenComponent: CombinedComponent {
+                         transition: .immediate
+                     )
+                     
++                    let flashButtonCenter = videoMessageCameraLeadingControlCenters(containerHeight: availableSize.height, sideInset: sideInset, flipSize: flipButton.size, flashSize: flashButton.size).flash
+                     context.add(flashButtonBackground
+-                        .position(CGPoint(x: flipButton.size.width + sideInset + flashButton.size.width / 2.0 + 11.0, y: availableSize.height - flashButton.size.height / 2.0 - 8.0))
++                        .position(flashButtonCenter)
+                         .appear(.default(scale: true, alpha: true))
+                         .disappear(.default(scale: true, alpha: true))
+                     )
+                     
+                     context.add(flashButton
+-                        .position(CGPoint(x: flipButton.size.width + sideInset + flashButton.size.width / 2.0 + 11.0, y: availableSize.height - flashButton.size.height / 2.0 - 8.0))
++                        .position(flashButtonCenter)
+                         .appear(.default(scale: true, alpha: true))
+                         .disappear(.default(scale: true, alpha: true))
+                     )
+@@ -1212,11 +1211,42 @@ public class VideoMessageCameraScreen: ViewController {
+             let targetPosition = self.previewContainerView.center
+             self.previewContainerView.center = CGPoint(x: targetPosition.x, y: self.frame.height + self.previewContainerView.frame.height / 2.0)
+             
+-            UIView.animate(withDuration: 0.5, delay: 0.0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.2, animations: {
++            // Below content that opens at the top of the screen (the teleprompter), the circle follows it a moment
++            // later, so that the two motions read as two. The delay counts from the commit, like the teleprompter's own:
++            // this screen holds the main thread for a few hundred milliseconds before it, which uses up a delay counted
++            // from now (`UIView.animate(delay:)`) and starts the circle together with the surface.
++            if (self.controller?.topContentInset ?? 0.0) > 0.0 {
++                let startPosition = self.previewContainerView.center
+                 self.previewContainerView.center = targetPosition
+-            }, completion: { [weak self] _ in
+-                self?.animatingIn = false
+-            })
++                let angularFrequency = 2.0 * Double.pi / 0.5
++                let spring = CASpringAnimation(keyPath: "position.y")
++                spring.mass = 1.0
++                spring.stiffness = CGFloat(angularFrequency * angularFrequency)
++                spring.damping = CGFloat(2.0 * 0.8 * angularFrequency)
++                spring.initialVelocity = 0.2
++                spring.fromValue = (startPosition.y - targetPosition.y) as NSNumber
++                spring.toValue = 0.0 as NSNumber
++                spring.isAdditive = true
++                spring.duration = spring.settlingDuration
++                spring.beginTime = videoMessageCameraPreviewDelayBelowTopContent
++                spring.fillMode = .backwards
++                let group = CAAnimationGroup()
++                group.animations = [spring]
++                group.duration = videoMessageCameraPreviewDelayBelowTopContent + spring.duration
++                group.speed = Float(1.0 / UIView.animationDurationFactor())
++                CATransaction.begin()
++                CATransaction.setCompletionBlock({ [weak self] in
++                    self?.animatingIn = false
++                })
++                self.previewContainerView.layer.add(group, forKey: "teleprompterAnimateIn")
++                CATransaction.commit()
++            } else {
++                UIView.animate(withDuration: 0.5, delay: 0.0, usingSpringWithDamping: 0.8, initialSpringVelocity: 0.2, animations: {
++                    self.previewContainerView.center = targetPosition
++                }, completion: { [weak self] _ in
++                    self?.animatingIn = false
++                })
++            }
+             
+             if let view = self.componentHost.view {
+                 view.layer.animateAlpha(from: 0.1, to: 1.0, duration: 0.25)
+@@ -1588,11 +1618,8 @@ public class VideoMessageCameraScreen: ViewController {
+                 self.didAppear()
+             }
+ 
+-            var backgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: controller.inputPanelFrame.0.minY))
++            let backgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: videoMessageCameraContainerHeight(layoutHeight: layout.size.height, intrinsicBottomInset: layout.intrinsicInsets.bottom, inputHeight: layout.inputHeight ?? 0.0, additionalBottomInset: layout.additionalInsets.bottom, inputPanelFrame: controller.inputPanelFrame.0, hasInputNode: controller.inputPanelFrame.1)))
+             let actualBackgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: layout.size.height))
+-            if backgroundFrame.maxY < layout.size.height - 100.0 && (layout.inputHeight ?? 0.0).isZero && !controller.inputPanelFrame.1 && layout.additionalInsets.bottom.isZero {
+-                backgroundFrame = CGRect(origin: .zero, size: CGSize(width: layout.size.width, height: layout.size.height - layout.intrinsicInsets.bottom - controller.inputPanelFrame.0.height - 8.0))
+-            }
+                         
+             transition.setPosition(view: self.backgroundView, position: actualBackgroundFrame.center)
+             transition.setBounds(view: self.backgroundView, bounds: CGRect(origin: .zero, size: actualBackgroundFrame.size))
+@@ -1621,12 +1648,18 @@ public class VideoMessageCameraScreen: ViewController {
+                     previewFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((layout.size.width - previewSide) / 2.0), y: max(layout.statusBarHeight ?? 0.0 + 24.0, availableHeight * 0.2 - previewSide / 2.0)), size: CGSize(width: previewSide, height: previewSide))
+                 }
+             } else {
+-                previewFrame = CGRect(origin: CGPoint(x: previewBandInsets.left + floorToScreenPixels((previewBandWidth - previewSide) / 2.0), y: max(layout.statusBarHeight ?? 0.0 + 24.0, availableHeight * 0.4 - previewSide / 2.0)), size: CGSize(width: previewSide, height: previewSide))
++                previewFrame = videoMessageCameraPhonePreviewFrame(layoutSize: layout.size, statusBarHeight: layout.statusBarHeight, inputHeight: layout.inputHeight ?? 0.0, bandMinX: previewBandInsets.left, bandMaxX: layout.size.width - previewBandInsets.right)
+                 // iPhone Duo: the folded screen is too short for the phone placement above a keyboard.
+                 if layout.reservedCorners != .none {
+                     previewFrame = videoMessageCameraPreviewFrameAbovePanel(frame: previewFrame, bandMinX: previewBandInsets.left, bandMaxX: layout.size.width - previewBandInsets.right, topY: max(layout.statusBarHeight ?? 0.0, layout.safeInsets.top) + 12.0, panelTop: backgroundFrame.maxY)
+                 }
+             }
++            if controller.topContentInset > 0.0 {
++                // The panel's place without the keyboard, which is on its way out: the first layouts still report it, and
++                // the circle must not shrink to them.
++                let panelTop = videoMessageCameraRestingPanelTop(layoutHeight: layout.size.height, intrinsicBottomInset: layout.intrinsicInsets.bottom, inputPanelHeight: controller.inputPanelFrame.0.height)
++                previewFrame = videoMessageCameraPreviewFrameBelowTopContent(frame: previewFrame, minY: controller.topContentInset, maxY: panelTop - 20.0)
++            }
+             if !self.animatingIn {
+                 transition.setFrame(view: self.previewContainerView, frame: previewFrame)
+                 transition.setFrame(view: self.previewContainerContentView, frame: CGRect(origin: CGPoint(), size: previewFrame.size))
+@@ -1799,6 +1832,10 @@ public class VideoMessageCameraScreen: ViewController {
+     private let durationValue = ValuePromise<TimeInterval>(0.0)
+     public let recordingStatus: RecordingStatus
+ 
++    /// How far from the screen's top content above this screen reaches; the round preview stays below it. Set before
++    /// the screen is presented.
++    public var topContentInset: CGFloat = 0.0
++
+     public var onStop: () -> Void = {
+     }
+     
+diff --git a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Tests/VideoMessageCameraLayoutTests.swift b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Tests/VideoMessageCameraLayoutTests.swift
+index 313c7929..48b1cbaa 100644
+--- a/submodules/TelegramUI/Components/VideoMessageCameraScreen/Tests/VideoMessageCameraLayoutTests.swift
++++ b/submodules/TelegramUI/Components/VideoMessageCameraScreen/Tests/VideoMessageCameraLayoutTests.swift
+@@ -38,6 +38,26 @@ final class VideoMessageCameraLayoutTests: XCTestCase {
+         XCTAssertEqual(frame, phoneFrame)
+     }
+ 
++    // iPhone 18 Pro (402x874) without a keyboard: the 369pt circle from y 165.1 starts above the teleprompter's
++    // bottom (208 with the 8pt spacing below the 186pt island). It moves down and keeps its size, well above the panel at 764.
++    func testCircleMovesBelowTopContent() {
++        let phoneFrame = CGRect(x: 16.5, y: 165.1, width: 369.0, height: 369.0)
++        let frame = videoMessageCameraPreviewFrameBelowTopContent(frame: phoneFrame, minY: 208.0, maxY: 764.0)
++        XCTAssertEqual(frame, CGRect(x: 16.5, y: 208.0, width: 369.0, height: 369.0))
++    }
++
++    // Without room for the whole circle below the content it shrinks, centred where it was.
++    func testCircleShrinksBelowTopContentOnShortScreen() {
++        let phoneFrame = CGRect(x: 16.0, y: 62.0, width: 368.0, height: 368.0)
++        let frame = videoMessageCameraPreviewFrameBelowTopContent(frame: phoneFrame, minY: 208.0, maxY: 508.0)
++        XCTAssertEqual(frame, CGRect(x: 50.0, y: 208.0, width: 300.0, height: 300.0))
++    }
++
++    func testCircleBelowTopContentIsUnchanged() {
++        let phoneFrame = CGRect(x: 16.5, y: 220.0, width: 369.0, height: 369.0)
++        XCTAssertEqual(videoMessageCameraPreviewFrameBelowTopContent(frame: phoneFrame, minY: 208.0, maxY: 764.0), phoneFrame)
++    }
++
+     // Above a bot keyboard's panel (top 272) the view-once button while recording (rows 122..162), and the column of
+     // view-once and record-more in the preview (rows 157..250), reach the status corner: the column keeps clear of the
+     // strip, both buttons together. Lower down, below the corner (rows 450..540, no keyboard), it stays in the strip.
+@@ -87,4 +107,134 @@ final class VideoMessageCameraLayoutTests: XCTestCase {
+         XCTAssertTrue(videoMessageCameraPreviewClaimsTouch(point: CGPoint(x: 184.5, y: 184.5), bounds: bounds, overInputPanel: false))
+         XCTAssertFalse(videoMessageCameraPreviewClaimsTouch(point: CGPoint(x: 400.0, y: 10.0), bounds: bounds, overInputPanel: false))
+     }
++
++    // MARK: - The teleprompter keeps every control where an ordinary recording has it
++
++    /// A phone in portrait, as the recording screen sees it.
++    private struct Phone {
++        let size: CGSize
++        let statusBarHeight: CGFloat
++        /// The home indicator's inset (the chat's resting bottom inset); also the screen's safe bottom inset.
++        let bottomInset: CGFloat
++        let keyboardHeight: CGFloat
++        /// The teleprompter's bottom plus its 8pt spacing (`ChatController.teleprompterTopInset`).
++        let teleprompterTopInset: CGFloat
++    }
++
++    // iPhone 18 Pro: the island expands from its cutout (top 41.75/3, height 110.5/3) to 186pt tall, so it ends at
++    // 199.9 and the circle keeps below 207.9.
++    private let iPhone18Pro = Phone(size: CGSize(width: 402.0, height: 874.0), statusBarHeight: 54.0, bottomInset: 20.0, keyboardHeight: 336.0, teleprompterTopInset: 41.75 / 3.0 + 186.0 + 8.0)
++    // iPhone SE (3rd generation), the smallest screen iOS 27 runs on: no island, so the teleprompter is a 161pt panel
++    // 4pt below the 20pt status bar, ending at 185.
++    private let iPhoneSE3 = Phone(size: CGSize(width: 375.0, height: 667.0), statusBarHeight: 20.0, bottomInset: 0.0, keyboardHeight: 260.0, teleprompterTopInset: 20.0 + 4.0 + 161.0 + 8.0)
++
++    /// The chat's input panel with one line, the height it has while recording (the timer and Cancel bar).
++    private let oneLinePanelHeight: CGFloat = 40.0
++
++    private struct Screen: Equatable {
++        var circle: CGRect
++        var flip: CGRect
++        var flash: CGRect
++        var pause: CGRect
++        var bar: CGRect
++        var send: CGRect
++    }
++
++    /// The recording screen once it has settled (the keyboard gone), given the input panel's frame the chat handed
++    /// over when recording began. The pause button, the bar and the send button are the chat panel's own, drawn around
++    /// its record button (the bar is the panel; the 110pt send circle and the 40pt pause button above it are where an
++    /// iPhone 18 Pro recording shows them, relative to the panel's top).
++    private func settledScreen(_ phone: Phone, handedOverPanelFrame: CGRect, teleprompter: Bool) -> Screen {
++        let containerHeight = videoMessageCameraContainerHeight(layoutHeight: phone.size.height, intrinsicBottomInset: phone.bottomInset, inputHeight: 0.0, additionalBottomInset: 0.0, inputPanelFrame: handedOverPanelFrame, hasInputNode: false)
++        var circle = videoMessageCameraPhonePreviewFrame(layoutSize: phone.size, statusBarHeight: phone.statusBarHeight, inputHeight: 0.0, bandMinX: 0.0, bandMaxX: phone.size.width)
++        if teleprompter {
++            let panelTop = videoMessageCameraRestingPanelTop(layoutHeight: phone.size.height, intrinsicBottomInset: phone.bottomInset, inputPanelHeight: handedOverPanelFrame.height)
++            circle = videoMessageCameraPreviewFrameBelowTopContent(frame: circle, minY: phone.teleprompterTopInset, maxY: panelTop - 20.0)
++        }
++        let buttonSize = CGSize(width: 40.0, height: 40.0)
++        let sideInset = videoMessageCameraLeadingControlSideInset(safeBottomInset: phone.bottomInset, inputHeight: 0.0)
++        let centers = videoMessageCameraLeadingControlCenters(containerHeight: containerHeight, sideInset: sideInset, flipSize: buttonSize, flashSize: buttonSize)
++        let square = { (center: CGPoint, side: CGFloat) in CGRect(x: center.x - side / 2.0, y: center.y - side / 2.0, width: side, height: side) }
++
++        // The chat lays its panel out by itself, at rest above the bottom inset.
++        let panelTop = phone.size.height - phone.bottomInset - 8.0 - oneLinePanelHeight
++        let recordButtonCenter = CGPoint(x: phone.size.width - 40.0, y: panelTop + 25.5)
++        return Screen(
++            circle: circle,
++            flip: square(centers.flip, 40.0),
++            flash: square(centers.flash, 40.0),
++            pause: square(CGPoint(x: recordButtonCenter.x - 12.0, y: recordButtonCenter.y - 104.0), 40.0),
++            bar: CGRect(x: 8.0, y: panelTop, width: phone.size.width - 16.0, height: oneLinePanelHeight),
++            send: square(recordButtonCenter, 110.0)
++        )
++    }
++
++    /// An ordinary recording starts from the empty composer, its panel resting at the bottom.
++    private func ordinaryRecording(_ phone: Phone) -> Screen {
++        let panelFrame = CGRect(x: 0.0, y: phone.size.height - phone.bottomInset - 8.0 - oneLinePanelHeight, width: phone.size.width, height: oneLinePanelHeight)
++        return settledScreen(phone, handedOverPanelFrame: panelFrame, teleprompter: false)
++    }
++
++    /// The teleprompter starts with the keyboard up and the script in the composer. The chat empties the composer and
++    /// lays the panel out before it hands its frame over: one line, still above the keyboard.
++    private func teleprompterRecording(_ phone: Phone) -> Screen {
++        let panelFrame = CGRect(x: 0.0, y: phone.size.height - phone.keyboardHeight - 8.0 - oneLinePanelHeight, width: phone.size.width, height: oneLinePanelHeight)
++        return settledScreen(phone, handedOverPanelFrame: panelFrame, teleprompter: true)
++    }
++
++    private func assertOnlyCircleMoves(_ phone: Phone, file: StaticString = #filePath, line: UInt = #line) {
++        let ordinary = ordinaryRecording(phone)
++        let teleprompter = teleprompterRecording(phone)
++        XCTAssertEqual(teleprompter.flip, ordinary.flip, "flip", file: file, line: line)
++        XCTAssertEqual(teleprompter.flash, ordinary.flash, "flash", file: file, line: line)
++        XCTAssertEqual(teleprompter.pause, ordinary.pause, "pause", file: file, line: line)
++        XCTAssertEqual(teleprompter.bar, ordinary.bar, "recording bar", file: file, line: line)
++        XCTAssertEqual(teleprompter.send, ordinary.send, "send", file: file, line: line)
++        // The flip and flash buttons stand just above the bar, as in an ordinary recording.
++        XCTAssertEqual(teleprompter.flip.maxY, teleprompter.bar.minY - 8.0, file: file, line: line)
++
++        // The circle starts below the teleprompter and overlaps none of the controls.
++        XCTAssertGreaterThanOrEqual(teleprompter.circle.minY, phone.teleprompterTopInset, file: file, line: line)
++        for (name, control) in [("flip", teleprompter.flip), ("flash", teleprompter.flash), ("pause", teleprompter.pause), ("recording bar", teleprompter.bar)] {
++            XCTAssertFalse(circle(teleprompter.circle, overlaps: control), "circle over \(name)", file: file, line: line)
++        }
++        XCTAssertFalse(circle(teleprompter.circle, overlapsCircle: teleprompter.send), "circle over send", file: file, line: line)
++    }
++
++    private func circle(_ circle: CGRect, overlaps rect: CGRect) -> Bool {
++        let x = min(max(circle.midX, rect.minX), rect.maxX)
++        let y = min(max(circle.midY, rect.minY), rect.maxY)
++        return hypot(x - circle.midX, y - circle.midY) < circle.width / 2.0
++    }
++
++    private func circle(_ circle: CGRect, overlapsCircle other: CGRect) -> Bool {
++        return hypot(other.midX - circle.midX, other.midY - circle.midY) < (circle.width + other.width) / 2.0
++    }
++
++    func testTeleprompterMovesOnlyTheCircleOnIPhone18Pro() {
++        assertOnlyCircleMoves(iPhone18Pro)
++        // On the simulator the flip button's glass circle spans 757.5 to 797.5 in both recordings (its panel is half a
++        // point taller than the nominal 40).
++        XCTAssertEqual(teleprompterRecording(iPhone18Pro).flip, CGRect(x: 26.0, y: 758.0, width: 40.0, height: 40.0))
++        let circle = teleprompterRecording(iPhone18Pro).circle
++        XCTAssertEqual(circle.size, CGSize(width: 369.0, height: 369.0))
++        // Centred, floored to the screen's pixels.
++        XCTAssertEqual(circle.minX, floorToScreenPixels(16.5))
++        XCTAssertEqual(circle.minY, 207.92, accuracy: 0.01)
++    }
++
++    func testTeleprompterMovesOnlyTheCircleOnIPhoneSE() {
++        assertOnlyCircleMoves(iPhoneSE3)
++        XCTAssertEqual(teleprompterRecording(iPhoneSE3).circle, CGRect(x: 12.0, y: 193.0, width: 351.0, height: 351.0))
++    }
++
++    // The bug: the chat handed over the panel as it was with the script (here 8 lines, 196pt), and the flip and flash
++    // buttons stood that much higher, right under the circle.
++    func testScriptPanelHeightWouldLiftTheButtons() {
++        for phone in [iPhone18Pro, iPhoneSE3] {
++            let scriptPanel = CGRect(x: 0.0, y: phone.size.height - phone.keyboardHeight - 8.0 - 196.0, width: phone.size.width, height: 196.0)
++            let lifted = settledScreen(phone, handedOverPanelFrame: scriptPanel, teleprompter: true)
++            XCTAssertEqual(lifted.flip.minY, ordinaryRecording(phone).flip.minY - (196.0 - oneLinePanelHeight))
++        }
++    }
+ }
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
+index 89e8d45b..a8d81eb0 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerMediaRecording.swift
+@@ -148,6 +148,8 @@ extension ChatControllerImpl {
+     
+     func requestVideoRecorder() {
+         if self.videoRecorderValue == nil {
++            self.prepareTeleprompterRecording()
++            
+             if let currentInputPanelFrame = self.chatDisplayNode.currentInputPanelFrame() {
+                 if self.recorderFeedback == nil {
+                     self.recorderFeedback = HapticFeedback()
+@@ -193,6 +195,8 @@ extension ChatControllerImpl {
+                             return
+                         }
+                         
++                        self.teleprompterSession?.sent()
++                        
+                         let replyMessageSubject = self.presentationInterfaceState.interfaceState.replyMessageSubject
+                         let correlationId = Int64.random(in: 0 ..< Int64.max)
+                         message = message
+@@ -235,6 +239,7 @@ extension ChatControllerImpl {
+                         self.sendMessages(transformedMessages)
+                     }
+                 )
++                controller.topContentInset = self.teleprompterTopInset
+                 controller.onResume = { [weak self] in
+                     guard let self else {
+                         return
+@@ -416,6 +421,7 @@ extension ChatControllerImpl {
+                 switch updatedAction {
+                 case .preview, .pause:
+                     if videoRecorderValue.stopVideoRecording() {
++                        self.teleprompterSession?.setIsPaused(true)
+                         self.recorderDataDisposable.set((videoRecorderValue.takenRecordedData()
+                         |> deliverOnMainQueue).startStrict(next: { [weak self] data in
+                             if let strongSelf = self, let data = data {
+@@ -484,6 +490,7 @@ extension ChatControllerImpl {
+         self.context.sharedContext.mediaManager.playlistControl(.playback(.pause), type: nil)
+         
+         if let videoRecorderValue = self.videoRecorderValue {
++            self.teleprompterSession?.setIsPaused(false)
+             self.updateChatPresentationInterfaceState(animated: true, interactive: true, {
+                 $0.updatedInputTextPanelState { panelState in
+                     let recordingStatus = videoRecorderValue.recordingStatus
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerTeleprompter.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerTeleprompter.swift
+new file mode 100644
+index 00000000..384423dd
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerTeleprompter.swift
+@@ -0,0 +1,160 @@
++import Foundation
++import UIKit
++import Display
++import TelegramCore
++import AccountContext
++import ChatPresentationInterfaceState
++import TelegramPresentationData
++
++/// A round video recorded with the teleprompter: the composer's text while it is the script, not a draft.
++final class ChatTeleprompterSession {
++    private enum State {
++        /// Asked for; the recorder may still not start (permissions, a call, disk space), so the composer keeps the text.
++        case pending
++        case recording
++        case sent
++    }
++
++    let inputState: ChatTextInputState
++    let text: String
++
++    private let hapticFeedback = HapticFeedback()
++    private var state: State = .pending
++    private var islandController: ChatTeleprompterIslandController?
++
++    var isPending: Bool {
++        return self.state == .pending
++    }
++
++    /// The script has left the composer and returns there unless it is sent.
++    var holdsInput: Bool {
++        return self.state == .recording
++    }
++
++    init(inputState: ChatTextInputState) {
++        self.inputState = inputState
++        self.text = inputState.inputText.string
++        self.hapticFeedback.impact(.medium)
++    }
++
++    deinit {
++        self.islandController?.dismissAnimated()
++    }
++
++    func recordingStarted() {
++        self.state = .recording
++    }
++
++    func sent() {
++        self.state = .sent
++        self.dismissIsland()
++    }
++
++    func presentIsland(strings: PresentationStrings, present: (ViewController) -> Void) {
++        let islandController = ChatTeleprompterIslandController(text: self.text, strings: strings)
++        islandController.closed = { [weak self] in
++            self?.islandController = nil
++        }
++        self.islandController = islandController
++        present(islandController)
++    }
++
++    /// Recording paused or continued: the island returns later at the same place in the script.
++    func setIsPaused(_ isPaused: Bool) {
++        self.islandController?.setIsCollapsed(isPaused)
++    }
++
++    func dismissIsland() {
++        self.islandController?.dismissAnimated()
++        self.islandController = nil
++    }
++}
++
++extension ChatControllerImpl {
++    var canStartVideoPrompter: Bool {
++        let state = self.presentationInterfaceState
++        if self.audioRecorderValue != nil || self.videoRecorderValue != nil || state.interfaceState.mediaDraftState != nil {
++            return false
++        }
++        if state.interfaceState.editMessage != nil || state.interfaceState.forwardMessageIds != nil {
++            return false
++        }
++        if case .scheduledMessages = state.subject {
++            return false
++        }
++        if !state.voiceMessagesAvailable || state.interfaceState.composeInputState.content.isEmptyWhitespaceTrimmed {
++            return false
++        }
++        if let channel = state.renderedPeer?.peer as? TelegramChannel, channel.hasBannedPermission(.banSendInstantVideos) != nil {
++            return false
++        }
++        if let group = state.renderedPeer?.peer as? TelegramGroup, group.hasBannedPermission(.banSendInstantVideos) {
++            return false
++        }
++        return true
++    }
++
++    func startVideoPrompter() {
++        guard self.canStartVideoPrompter else {
++            return
++        }
++        self.teleprompterSession = ChatTeleprompterSession(inputState: self.presentationInterfaceState.interfaceState.composeInputState)
++        self.interfaceInteraction?.beginMediaRecording(true)
++    }
++
++    /// The recorder is about to start, every check passed: the script leaves the composer and recording starts locked.
++    func prepareTeleprompterRecording() {
++        guard let session = self.teleprompterSession, session.isPending else {
++            return
++        }
++        guard session.inputState.content == self.presentationInterfaceState.interfaceState.composeInputState.content else {
++            // An earlier attempt that never started, and the text has changed since: an ordinary recording.
++            self.teleprompterSession = nil
++            return
++        }
++        session.recordingStarted()
++        self.lockMediaRecordingRequestId = self.beginMediaRecordingRequestId
++
++        // The round preview needs the room the keyboard takes.
++        self.chatDisplayNode.dismissInput()
++        self.updateChatPresentationInterfaceState(transition: .immediate, interactive: true, {
++            $0.updatedInterfaceState { $0.withUpdatedComposeInputState(ChatTextInputState()) }
++        })
++        // The recorder takes the input panel's frame once, right after this: lay the emptied panel out now, so the
++        // recorder's controls are placed for the one-line panel of an ordinary recording, not for the script.
++        self.requestLayout(transition: .immediate)
++    }
++
++    /// How far down the expanded island covers the screen during a teleprompter recording, with spacing; 0 without one.
++    var teleprompterTopInset: CGFloat {
++        guard let session = self.teleprompterSession, session.holdsInput, let layout = self.validLayout else {
++            return 0.0
++        }
++        return ChatTeleprompterIslandGeometry(layout: layout).expandedFrame.maxY + 8.0
++    }
++
++    func presentTeleprompterIsland() {
++        guard let session = self.teleprompterSession, session.holdsInput else {
++            return
++        }
++        session.presentIsland(strings: self.presentationData.strings, present: { [weak self] controller in
++            self?.presentInGlobalOverlay(controller)
++        })
++    }
++
++    /// The recorder is gone: a script that was not sent returns to the composer.
++    func finishTeleprompterRecording() {
++        guard let session = self.teleprompterSession, !session.isPending else {
++            return
++        }
++        self.teleprompterSession = nil
++        session.dismissIsland()
++
++        if session.holdsInput && self.presentationInterfaceState.interfaceState.composeInputState.isEmpty {
++            self.updateChatPresentationInterfaceState(animated: true, interactive: true, {
++                $0.updatedInterfaceState { $0.withUpdatedComposeInputState(session.inputState) }
++            })
++        }
++        self.saveInterfaceState(includeScrollState: false)
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift b/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
+index a1a8f61d..8abd15a3 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatMessageDisplaySendMessageOptions.swift
+@@ -306,7 +306,10 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
+                         return nil
+                     }
+                     return makeRichTextSendPreview(context: selfController.context, content: selfController.presentationInterfaceState.interfaceState.composeInputState.content, mediaPreview: mediaPreview)
+-                }()
++                }(),
++                videoPrompter: selfController.canStartVideoPrompter ? { [weak selfController] in
++                    selfController?.startVideoPrompter()
++                } : nil
+             )
+             selfController.sendMessageActionsController = controller
+             if layout.isNonExclusive {
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index f32b3c16..90c44ebe 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -545,6 +545,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+     
+     var beginMediaRecordingRequestId: Int = 0
+     var lockMediaRecordingRequestId: Int?
++    var teleprompterSession: ChatTeleprompterSession?
+     
+     var updateSlowmodeStatusDisposable = MetaDisposable()
+     var updateSlowmodeStatusTimerValue: Int32?
+@@ -6741,6 +6742,9 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+                         if strongSelf.lockMediaRecordingRequestId == strongSelf.beginMediaRecordingRequestId {
+                             videoRecorder.lockVideoRecording()
+                         }
++                        strongSelf.presentTeleprompterIsland()
++                    } else {
++                        strongSelf.finishTeleprompterRecording()
+                     }
+                     strongSelf.updateDownButtonVisibility()
+                     
+@@ -8514,6 +8518,10 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+             interfaceState = interfaceState.withUpdatedHistoryScrollState(scrollState)
+         }
+         interfaceState = interfaceState.withUpdatedInputLanguage(self.chatDisplayNode.currentTextInputLanguage)
++        if let teleprompterSession = self.teleprompterSession, teleprompterSession.holdsInput {
++            // The script is still the draft until it is sent.
++            interfaceState = interfaceState.withUpdatedComposeInputState(teleprompterSession.inputState)
++        }
+         let _ = ChatInterfaceState.update(engine: self.context.engine, peerId: peerId, threadId: threadId, { _ in
+             return interfaceState
+         }).startStandalone()
+diff --git a/submodules/TelegramUI/Sources/ChatTeleprompterIslandController.swift b/submodules/TelegramUI/Sources/ChatTeleprompterIslandController.swift
+new file mode 100644
+index 00000000..018a3eab
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/ChatTeleprompterIslandController.swift
+@@ -0,0 +1,119 @@
++import Foundation
++import UIKit
++import AsyncDisplayKit
++import Display
++import SwiftSignalKit
++import TelegramPresentationData
++
++/// Hosts the teleprompter island in the global overlay, above the round video recorder.
++final class ChatTeleprompterIslandController: ViewController, StandalonePresentableController {
++    private final class Node: ASDisplayNode {
++        let islandNode: ChatTeleprompterIslandNode
++
++        init(islandNode: ChatTeleprompterIslandNode) {
++            self.islandNode = islandNode
++
++            super.init()
++
++            self.addSubnode(islandNode)
++        }
++
++        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++            return self.islandNode.hitTest(self.view.convert(point, to: self.islandNode.view), with: event)
++        }
++    }
++
++    private let _ready = Promise<Bool>()
++    override var ready: Promise<Bool> {
++        return self._ready
++    }
++
++    private let islandNode: ChatTeleprompterIslandNode
++    private var isDismissed: Bool = false
++    private var isCollapsed: Bool = false
++
++    /// The user closed the prompter; the recording goes on.
++    var closed: (() -> Void)?
++
++    init(text: String, strings: PresentationStrings) {
++        self.islandNode = ChatTeleprompterIslandNode(text: text, strings: strings)
++
++        super.init(navigationBarPresentationData: nil)
++
++        self.statusBar.statusBarStyle = .Ignore
++        self.supportedOrientations = ViewControllerSupportedOrientations(regularSize: .all, compactSize: .portrait)
++
++        self.islandNode.closePressed = { [weak self] in
++            guard let self else {
++                return
++            }
++            self.closed?()
++            self.dismissAnimated()
++        }
++    }
++
++    required init(coder aDecoder: NSCoder) {
++        preconditionFailure()
++    }
++
++    override func loadDisplayNode() {
++        self.displayNode = Node(islandNode: self.islandNode)
++
++        self.displayNodeDidLoad()
++
++        self._ready.set(.single(true))
++    }
++
++    override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
++        super.containerLayoutUpdated(layout, transition: transition)
++
++        transition.updateFrame(node: self.islandNode, frame: CGRect(origin: CGPoint(), size: layout.size))
++        self.islandNode.updateLayout(layout: layout, transition: transition)
++    }
++
++    override func viewDidAppear(_ animated: Bool) {
++        super.viewDidAppear(animated)
++
++        self.updateIsland()
++    }
++
++    /// Returns the surface into the island without removing the controller, or brings it back.
++    func setIsCollapsed(_ isCollapsed: Bool) {
++        self.isCollapsed = isCollapsed
++        self.updateIsland()
++    }
++
++    private func updateIsland() {
++        if self.isDismissed {
++            return
++        }
++        if self.isCollapsed {
++            self.islandNode.collapse(completion: { [weak self] in
++                self?.restoreStatusBar()
++            })
++        } else {
++            if self.islandNode.coversStatusBar {
++                self.statusBar.updateStatusBarStyle(.Hide, animated: true)
++            }
++            self.islandNode.expand()
++        }
++    }
++
++    /// Returns the surface into the island and removes the controller.
++    func dismissAnimated() {
++        if self.isDismissed {
++            return
++        }
++        self.isDismissed = true
++        self.islandNode.collapse(completion: { [weak self] in
++            self?.restoreStatusBar()
++            self?.presentingViewController?.dismiss(animated: false, completion: nil)
++        })
++    }
++
++    /// Once the surface has returned into the island: a status bar change relays out every container of the navigation
++    /// controller, which at the start of the collapse cost its first frame (measured: 37ms, at every close).
++    private func restoreStatusBar() {
++        self.statusBar.updateStatusBarStyle(.Ignore, animated: true)
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/ChatTeleprompterIslandNode.swift b/submodules/TelegramUI/Sources/ChatTeleprompterIslandNode.swift
+new file mode 100644
+index 00000000..9e4e8bb5
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/ChatTeleprompterIslandNode.swift
+@@ -0,0 +1,1163 @@
++import Foundation
++import UIKit
++import CoreText
++import AsyncDisplayKit
++import Display
++import ImageBlur
++import TelegramPresentationData
++
++/// Where the teleprompter's black surface stands in a full-screen layout, collapsed and expanded.
++///
++/// An app cannot draw inside the Dynamic Island, so the collapsed surface matches the cutout the device profile reports
++/// and only looks like the island. Without an island in the layout the surface drops in from above the top edge.
++struct ChatTeleprompterIslandGeometry: Equatable {
++    let collapsedFrame: CGRect
++    let expandedFrame: CGRect
++    /// How much of the expanded surface's top the hardware cutout covers: nothing readable goes there.
++    let contentTopInset: CGFloat
++    /// Height of the script column from the top of the surface; extra height below it stays clear around the buttons.
++    let scriptHeight: CGFloat
++    let startsFromIsland: Bool
++
++    init(layout: ContainerViewLayout) {
++        let sideInset: CGFloat = 12.0
++        // Reading zone and line positions stay fixed below the cutout; the added height goes into the bottom of the
++        // surface (186pt total on iPhone 18 Pro, per Figma 4:22).
++        let scriptHeightBelowTop: CGFloat = 133.0
++        let extraBottomHeight: CGFloat = 16.0
++
++        if layout.deviceMetrics.hasDynamicIsland, layout.size.width < layout.size.height, let cutoutFrame = layout.deviceMetrics.cutoutFrame, abs(cutoutFrame.midX - layout.size.width * 0.5) < 1.0 {
++            self.collapsedFrame = cutoutFrame
++            self.contentTopInset = cutoutFrame.height
++            self.scriptHeight = cutoutFrame.height + scriptHeightBelowTop
++            let height = ceil(self.scriptHeight + extraBottomHeight)
++            self.expandedFrame = CGRect(x: sideInset, y: cutoutFrame.minY, width: layout.size.width - sideInset * 2.0, height: height)
++            self.startsFromIsland = true
++        } else {
++            let topInset = max(layout.statusBarHeight ?? 0.0, layout.safeInsets.top) + 4.0
++            let contentTopInset: CGFloat = 12.0
++            let scriptHeight = contentTopInset + scriptHeightBelowTop
++            let height = scriptHeight + extraBottomHeight
++            let bandInsets = layout.sideInsets(forBandFrom: topInset, to: topInset + height)
++            let width = min(layout.size.width - bandInsets.left - bandInsets.right - sideInset * 2.0, 430.0)
++            let x = bandInsets.left + floorToScreenPixels((layout.size.width - bandInsets.left - bandInsets.right - width) * 0.5)
++            self.expandedFrame = CGRect(x: x, y: topInset, width: width, height: height)
++            // Far enough above the edge for the shadow to leave the screen too.
++            self.collapsedFrame = CGRect(x: x, y: -height - 40.0, width: width, height: height)
++            self.contentTopInset = contentTopInset
++            self.scriptHeight = scriptHeight
++            self.startsFromIsland = false
++        }
++    }
++}
++
++private let teleprompterLineHeight: CGFloat = 24.0
++private let teleprompterButtonHeight: CGFloat = 28.0
++private let teleprompterSpeedButtonWidth: CGFloat = 46.0
++/// Equal 20pt inset from both the side and bottom edges (Figma 4:22; intentionally tighter than corner concentricity).
++private let teleprompterButtonInset: CGFloat = 20.0
++/// Keeps the 218pt script column on a 378pt-wide island (Figma 4:24), well clear of both bottom-corner buttons.
++private let teleprompterTextSideInset: CGFloat = 80.0
++private let teleprompterPointsPerSecond: CGFloat = 28.0
++private let teleprompterSettleDelay: Double = 0.6
++
++/// A damped spring that starts after `delay`, with the closed-form timing of a `CASpringAnimation` (mass 1, from rest).
++struct ChatTeleprompterSpring {
++    let response: Double
++    let dampingRatio: Double
++    let delay: Double
++
++    /// The fraction of the way from start to end at `t` seconds after it starts (above 1 while it overshoots).
++    func progress(at t: Double) -> Double {
++        let angularFrequency = 2.0 * Double.pi / self.response
++        let decay = self.dampingRatio * angularFrequency
++        let dampedFrequency = angularFrequency * (1.0 - self.dampingRatio * self.dampingRatio).squareRoot()
++        return 1.0 - exp(-decay * t) * (cos(dampedFrequency * t) + decay / dampedFrequency * sin(dampedFrequency * t))
++    }
++
++    /// When it first reaches `fraction` of the way.
++    func time(toReach fraction: Double) -> Double {
++        var t = 0.0
++        while t < 2.0 && self.progress(at: t) < fraction {
++            t += 0.001
++        }
++        return t
++    }
++
++    /// When it stays within 0.4% of its end: half a point over the surface's height.
++    var settlingTime: Double {
++        var t = 2.0
++        while t > 0.0 && abs(self.progress(at: t) - 1.0) < 0.004 {
++            t -= 0.001
++        }
++        return t
++    }
++}
++
++/// Opening: wider first, then taller, each with a slight bounce (2.8% of the way at this damping).
++private let teleprompterExpandWidthSpring = ChatTeleprompterSpring(response: 0.42, dampingRatio: 0.75, delay: 0.0)
++private let teleprompterExpandHeightSpring = ChatTeleprompterSpring(response: 0.5, dampingRatio: 0.75, delay: 0.05)
++/// Closing, after the script has faded: the same in reverse, shorter first, then narrower.
++private let teleprompterCollapseHeightSpring = ChatTeleprompterSpring(response: 0.42, dampingRatio: 0.75, delay: 0.08)
++private let teleprompterCollapseWidthSpring = ChatTeleprompterSpring(response: 0.5, dampingRatio: 0.75, delay: 0.13)
++/// The script appears once the surface's height is this far open, rising from this far below its place.
++private let teleprompterTextAppearFraction: Double = 0.6
++private let teleprompterTextAppearOffset: CGFloat = 5.0
++private let teleprompterTextDisappearDuration: Double = 0.1
++
++/// Adds `animation` to start `delay` seconds after the transaction it is added in commits. A delay set as an absolute
++/// `beginTime` counts from the call instead, and is used up while the main thread is held before the commit: the camera
++/// screen presented together with the surface holds it for a few hundred milliseconds. A group without a `beginTime`
++/// starts at the commit, and its child's `beginTime` is relative to it.
++func teleprompterAddAnimation(_ animation: CAAnimation, to layer: CALayer, key: String, delay: Double) {
++    let durationFactor = UIView.animationDurationFactor()
++    guard delay > 0.0 else {
++        animation.speed = Float(1.0 / durationFactor)
++        layer.add(animation, forKey: key)
++        return
++    }
++    animation.beginTime = delay
++    animation.fillMode = .backwards
++    animation.speed = 1.0
++    let group = CAAnimationGroup()
++    group.animations = [animation]
++    group.duration = delay + animation.duration
++    group.speed = Float(1.0 / durationFactor)
++    group.timingFunction = CAMediaTimingFunction(name: .linear)
++    layer.add(group, forKey: key)
++}
++private let teleprompterExpandedCornerRadius: CGFloat = 40.0
++private let teleprompterBitmapMargin: CGFloat = 8.0
++private let teleprompterGlyphMargin: CGFloat = 6.0
++private let teleprompterInitialGlyphPoolSize: Int = 48
++private let teleprompterAbsorbingSlotCount: Int = 2
++private let teleprompterMaxGlyphDelay: CGFloat = 0.35
++private let teleprompterMaxGlyphRotation: CGFloat = 25.0 * .pi / 180.0
++
++/// The script, wrapped into visual lines that are drawn once each; once a line crosses the top of the reading zone,
++/// its individual glyphs peel off along quadratic Bézier arcs into the Dynamic Island (vacuum effect).
++private final class ChatTeleprompterTextView: UIView {
++    private final class GlyphAsset {
++        let size: CGSize
++        let centerOffsetX: CGFloat
++        let centerOffsetY: CGFloat
++        let delay: CGFloat
++        let sideNorm: CGFloat
++        let sharpImage: CGImage
++        let blurImage: CGImage
++
++        init(size: CGSize, centerOffsetX: CGFloat, centerOffsetY: CGFloat, delay: CGFloat, sideNorm: CGFloat, sharpImage: CGImage, blurImage: CGImage) {
++            self.size = size
++            self.centerOffsetX = centerOffsetX
++            self.centerOffsetY = centerOffsetY
++            self.delay = delay
++            self.sideNorm = sideNorm
++            self.sharpImage = sharpImage
++            self.blurImage = blurImage
++        }
++    }
++
++    private final class LineAsset {
++        let bitmapSize: CGSize
++        let sharpImage: CGImage
++        let line: CTLine
++        let textOriginX: CGFloat
++        let textOriginY: CGFloat
++        let halfLineWidth: CGFloat
++        private var cachedGlyphs: [GlyphAsset]?
++        private var isPrewarmingGlyphs: Bool = false
++
++        init(bitmapSize: CGSize, sharpImage: CGImage, line: CTLine, textOriginX: CGFloat, textOriginY: CGFloat, halfLineWidth: CGFloat) {
++            self.bitmapSize = bitmapSize
++            self.sharpImage = sharpImage
++            self.line = line
++            self.textOriginX = textOriginX
++            self.textOriginY = textOriginY
++            self.halfLineWidth = halfLineWidth
++        }
++
++        /// Pre-rasterizes glyphs on a background queue while the line is still in the reading zone, avoiding a main-thread
++        /// frame hitch when the line crosses the top boundary.
++        func prewarmGlyphsIfNeeded() {
++            guard self.cachedGlyphs == nil, !self.isPrewarmingGlyphs else {
++                return
++            }
++            self.isPrewarmingGlyphs = true
++            let line = self.line
++            let bitmapSize = self.bitmapSize
++            let textOriginX = self.textOriginX
++            let textOriginY = self.textOriginY
++            let halfLineWidth = self.halfLineWidth
++            let screenScale = UIScreenScale
++            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
++                let built = Self.buildGlyphs(
++                    line: line,
++                    bitmapSize: bitmapSize,
++                    textOriginX: textOriginX,
++                    textOriginY: textOriginY,
++                    halfLineWidth: halfLineWidth,
++                    screenScale: screenScale
++                )
++                DispatchQueue.main.async { [weak self] in
++                    guard let self, self.cachedGlyphs == nil else {
++                        return
++                    }
++                    self.cachedGlyphs = built
++                }
++            }
++        }
++
++        /// Returns cached per-glyph bitmaps (or rasterizes synchronously as fallback during fast manual scrubbing).
++        func glyphs() -> [GlyphAsset] {
++            if let existing = self.cachedGlyphs {
++                return existing
++            }
++            let built = Self.buildGlyphs(
++                line: self.line,
++                bitmapSize: self.bitmapSize,
++                textOriginX: self.textOriginX,
++                textOriginY: self.textOriginY,
++                halfLineWidth: self.halfLineWidth,
++                screenScale: UIScreenScale
++            )
++            self.cachedGlyphs = built
++            return built
++        }
++
++        private static func buildGlyphs(
++            line: CTLine,
++            bitmapSize: CGSize,
++            textOriginX: CGFloat,
++            textOriginY: CGFloat,
++            halfLineWidth: CGFloat,
++            screenScale: CGFloat
++        ) -> [GlyphAsset] {
++            let runs = (CTLineGetGlyphRuns(line) as? [CTRun]) ?? []
++            let blurRadius = max(1.0, (3.0 * screenScale).rounded())
++            let halfBitmapW = bitmapSize.width * 0.5
++            let halfBitmapH = bitmapSize.height * 0.5
++            let denomHalfWidth = max(1.0, halfLineWidth)
++
++            var result: [GlyphAsset] = []
++            for run in runs {
++                let glyphCount = CTRunGetGlyphCount(run)
++                if glyphCount <= 0 {
++                    continue
++                }
++                let attributes = CTRunGetAttributes(run) as NSDictionary
++                guard let fontValue = attributes[kCTFontAttributeName as String] else {
++                    continue
++                }
++                let runFont = fontValue as! CTFont
++
++                var glyphs = Array(repeating: CGGlyph(0), count: glyphCount)
++                var positions = Array(repeating: CGPoint(), count: glyphCount)
++                var bboxes = Array(repeating: CGRect(), count: glyphCount)
++                CTRunGetGlyphs(run, CFRange(location: 0, length: glyphCount), &glyphs)
++                CTRunGetPositions(run, CFRange(location: 0, length: glyphCount), &positions)
++                CTFontGetBoundingRectsForGlyphs(runFont, .default, glyphs, &bboxes, glyphCount)
++
++                for i in 0 ..< glyphCount {
++                    let bbox = bboxes[i]
++                    if bbox.width < 0.25 || bbox.height < 0.25 {
++                        continue
++                    }
++                    let pos = positions[i]
++                    let glyphW = ceil(bbox.width) + teleprompterGlyphMargin * 2.0
++                    let glyphH = ceil(bbox.height) + teleprompterGlyphMargin * 2.0
++                    let glyphSize = CGSize(width: glyphW, height: glyphH)
++
++                    let drawOriginX = glyphW * 0.5 - (bbox.minX + bbox.width * 0.5) - pos.x
++                    let drawOriginY = glyphH * 0.5 + (bbox.minY + bbox.maxY) * 0.5 + pos.y
++
++                    guard let sharpUIImage = generateImage(glyphSize, scale: screenScale, rotatedContext: { size, context in
++                        context.clear(CGRect(origin: CGPoint(), size: size))
++                        context.textMatrix = CGAffineTransform(scaleX: 1.0, y: -1.0)
++                        context.textPosition = CGPoint(x: drawOriginX, y: drawOriginY)
++                        CTRunDraw(run, context, CFRange(location: i, length: 1))
++                    }), let sharpCGImage = sharpUIImage.cgImage else {
++                        continue
++                    }
++
++                    let blurCGImage = blurredImage(sharpUIImage, radius: blurRadius)?.cgImage ?? sharpCGImage
++                    let centerXInBitmap = textOriginX + pos.x + bbox.minX + bbox.width * 0.5
++                    let centerYInBitmap = textOriginY - pos.y - (bbox.minY + bbox.maxY) * 0.5
++                    let offsetX = centerXInBitmap - halfBitmapW
++                    let offsetY = centerYInBitmap - halfBitmapH
++
++                    let distNorm = min(1.0, abs(offsetX) / denomHalfWidth)
++                    let delay = teleprompterMaxGlyphDelay * distNorm
++                    // Left of center (offsetX < 0) tilts clockwise (+); right of center (offsetX > 0) tilts counter-clockwise (-).
++                    let sideNorm = max(-1.0, min(1.0, -offsetX / denomHalfWidth))
++
++                    result.append(GlyphAsset(
++                        size: glyphSize,
++                        centerOffsetX: offsetX,
++                        centerOffsetY: offsetY,
++                        delay: delay,
++                        sideNorm: sideNorm,
++                        sharpImage: sharpCGImage,
++                        blurImage: blurCGImage
++                    ))
++                }
++            }
++
++            return result
++        }
++    }
++
++    private final class PooledGlyphLayer {
++        let rootLayer = CALayer()
++        let sharpLayer = CALayer()
++        let blurLayer = CALayer()
++
++        init() {
++            self.sharpLayer.contentsScale = UIScreenScale
++            self.blurLayer.contentsScale = UIScreenScale
++            self.rootLayer.addSublayer(self.sharpLayer)
++            self.rootLayer.addSublayer(self.blurLayer)
++            self.rootLayer.isHidden = true
++        }
++    }
++
++    private final class AbsorbingLineSlot {
++        let containerLayer = CALayer()
++        private(set) var glyphLayers: [PooledGlyphLayer]
++        var lineIndex: Int?
++
++        init(initialPoolSize: Int) {
++            var layers: [PooledGlyphLayer] = []
++            layers.reserveCapacity(initialPoolSize)
++            for _ in 0 ..< initialPoolSize {
++                let item = PooledGlyphLayer()
++                layers.append(item)
++                self.containerLayer.addSublayer(item.rootLayer)
++            }
++            self.glyphLayers = layers
++            self.containerLayer.isHidden = true
++        }
++
++        func ensureCapacity(_ count: Int) {
++            while self.glyphLayers.count < count {
++                let item = PooledGlyphLayer()
++                self.glyphLayers.append(item)
++                self.containerLayer.addSublayer(item.rootLayer)
++            }
++        }
++
++        func resetBinding() {
++            self.lineIndex = nil
++            self.containerLayer.isHidden = true
++        }
++    }
++
++    private let text: String
++    private let maskLayer = CAGradientLayer()
++    private let linesLayer = CALayer()
++    /// Soft radial black darkening right beneath the Dynamic Island, matching DynamicIslandBlurNode's gradient cover.
++    private let islandDarkenLayer = CALayer()
++
++    private var lines: [CTLine] = []
++    private var lineAssets: [Int: LineAsset] = [:]
++    private var readingLineLayers: [Int: CALayer] = [:]
++    private let absorbingSlots: [AbsorbingLineSlot]
++
++    private var linesWidth: CGFloat?
++    private var topInset: CGFloat = 0.0
++    private var startsFromIsland: Bool = true
++
++    private(set) var offset: CGFloat = 0.0
++
++    init(text: String) {
++        self.text = text
++
++        var slots: [AbsorbingLineSlot] = []
++        slots.reserveCapacity(teleprompterAbsorbingSlotCount)
++        for _ in 0 ..< teleprompterAbsorbingSlotCount {
++            slots.append(AbsorbingLineSlot(initialPoolSize: teleprompterInitialGlyphPoolSize))
++        }
++        self.absorbingSlots = slots
++
++        super.init(frame: CGRect())
++
++        self.isUserInteractionEnabled = false
++        self.layer.addSublayer(self.linesLayer)
++        for slot in self.absorbingSlots {
++            self.linesLayer.addSublayer(slot.containerLayer)
++        }
++
++        self.islandDarkenLayer.contentsScale = UIScreenScale
++        self.islandDarkenLayer.contents = Self.makeIslandDarkenImage()?.cgImage
++        self.layer.addSublayer(self.islandDarkenLayer)
++
++        self.maskLayer.colors = [
++            UIColor(white: 1.0, alpha: 0.0).cgColor,
++            UIColor(white: 1.0, alpha: 1.0).cgColor,
++            UIColor(white: 1.0, alpha: 1.0).cgColor,
++            UIColor(white: 1.0, alpha: 0.0).cgColor
++        ]
++        self.layer.mask = self.maskLayer
++    }
++
++    required init?(coder: NSCoder) {
++        preconditionFailure()
++    }
++
++    /// Mirrors DynamicIslandBlurNode.gradientNode: radial black falloff centred below the island so glyphs darken into
++    /// pure #000000 right as they enter the hardware cutout, without touching the active reading line below.
++    private static func makeIslandDarkenImage() -> UIImage? {
++        return generateImage(CGSize(width: 140.0, height: 64.0), rotatedContext: { size, context in
++            let bounds = CGRect(origin: .zero, size: size)
++            context.clear(bounds)
++
++            var locations: [CGFloat] = [0.0, 0.78, 1.0]
++            let colors: [CGColor] = [
++                UIColor(rgb: 0x000000, alpha: 0.0).cgColor,
++                UIColor(rgb: 0x000000, alpha: 0.0).cgColor,
++                UIColor(rgb: 0x000000, alpha: 0.85).cgColor
++            ]
++            let colorSpace = CGColorSpaceCreateDeviceRGB()
++            if let gradient = CGGradient(colorsSpace: colorSpace, colors: colors as CFArray, locations: &locations) {
++                let center = CGPoint(x: size.width * 0.5, y: size.height + 26.0)
++                context.drawRadialGradient(gradient, startCenter: center, startRadius: 0.0, endCenter: center, endRadius: 86.0, options: .drawsAfterEndLocation)
++            }
++        })
++    }
++
++    /// Top boundary of the reading zone: at or below this Y, lines sit completely flat and crisp.
++    private var firstLineY: CGFloat {
++        return self.topInset + 36.0
++    }
++
++    /// Bottom edge of the hardware Dynamic Island: glyphs finish vanishing as the line reaches here.
++    private var islandBottomY: CGFloat {
++        return self.topInset
++    }
++
++    var maximumOffset: CGFloat {
++        return CGFloat(max(0, self.lines.count - 1)) * teleprompterLineHeight
++    }
++
++    func updateLayout(size: CGSize, topInset: CGFloat, fadeBottomY: CGFloat, startsFromIsland: Bool) {
++        self.topInset = topInset
++        self.startsFromIsland = startsFromIsland
++
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        self.linesLayer.frame = CGRect(origin: CGPoint(), size: size)
++        self.maskLayer.frame = CGRect(origin: CGPoint(), size: size)
++        let height = max(1.0, size.height)
++        // Bottom fade reaches alpha 0 strictly above the bottom button row so text never clips between × and 1×.
++        let fadeEnd = min(height, max(self.firstLineY + 12.0, fadeBottomY))
++        let fadeStart = max(self.firstLineY + 8.0, fadeEnd - 24.0)
++        if startsFromIsland {
++            // Let flying glyphs converge to a point right below the Dynamic Island cutout before the top safety fade clips them.
++            self.maskLayer.locations = [
++                NSNumber(value: Double(max(0.0, (topInset - 14.0) / height))),
++                NSNumber(value: Double(max(0.0, (topInset - 4.0) / height))),
++                NSNumber(value: Double(fadeStart / height)),
++                NSNumber(value: Double(fadeEnd / height))
++            ]
++            let darkenWidth: CGFloat = 140.0
++            let darkenHeight: CGFloat = min(50.0, topInset + 14.0)
++            self.islandDarkenLayer.isHidden = false
++            self.islandDarkenLayer.frame = CGRect(x: floorToScreenPixels((size.width - darkenWidth) * 0.5), y: 0.0, width: darkenWidth, height: darkenHeight)
++        } else {
++            self.maskLayer.locations = [
++                NSNumber(value: Double((topInset - 4.0) / height)),
++                NSNumber(value: Double((topInset + 12.0) / height)),
++                NSNumber(value: Double(fadeStart / height)),
++                NSNumber(value: Double(fadeEnd / height))
++            ]
++            self.islandDarkenLayer.isHidden = true
++        }
++        CATransaction.commit()
++
++        let width = max(1.0, size.width - teleprompterTextSideInset * 2.0)
++        if self.linesWidth != width {
++            self.linesWidth = width
++            self.lines = self.makeLines(width: width)
++            for (_, layer) in self.readingLineLayers {
++                layer.removeFromSuperlayer()
++            }
++            self.readingLineLayers.removeAll()
++            self.lineAssets.removeAll()
++            for slot in self.absorbingSlots {
++                slot.resetBinding()
++            }
++        }
++        self.updateOffset(self.offset)
++    }
++
++    private func makeLines(width: CGFloat) -> [CTLine] {
++        let attributedText = NSAttributedString(string: self.text, attributes: [
++            NSAttributedString.Key.font: Font.medium(18.0),
++            NSAttributedString.Key.foregroundColor: UIColor.white
++        ])
++        let string = attributedText.string as NSString
++        let typesetter = CTTypesetterCreateWithAttributedString(attributedText)
++
++        var lines: [CTLine] = []
++        var index = 0
++        while index < string.length {
++            let count = max(1, CTTypesetterSuggestLineBreak(typesetter, index, Double(width)))
++            lines.append(CTTypesetterCreateLine(typesetter, CFRange(location: index, length: count)))
++            index += count
++        }
++        return lines
++    }
++
++    private func lineAsset(index: Int, width: CGFloat) -> LineAsset? {
++        if let existing = self.lineAssets[index] {
++            return existing
++        }
++        let line = self.lines[index]
++        let bitmapSize = CGSize(width: width + teleprompterBitmapMargin * 2.0, height: teleprompterLineHeight + teleprompterBitmapMargin * 2.0)
++
++        var ascent: CGFloat = 0.0
++        var descent: CGFloat = 0.0
++        let lineWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil)) - CGFloat(CTLineGetTrailingWhitespaceWidth(line))
++        let textOriginX = floorToScreenPixels((bitmapSize.width - lineWidth) * 0.5)
++        let textOriginY = floorToScreenPixels((bitmapSize.height + ascent - descent) * 0.5)
++
++        guard let sharpUIImage = generateImage(bitmapSize, rotatedContext: { size, context in
++            context.clear(CGRect(origin: CGPoint(), size: size))
++            context.textMatrix = CGAffineTransform(scaleX: 1.0, y: -1.0)
++            context.textPosition = CGPoint(x: textOriginX, y: textOriginY)
++            CTLineDraw(line, context)
++        }), let sharpCGImage = sharpUIImage.cgImage else {
++            return nil
++        }
++
++        let asset = LineAsset(
++            bitmapSize: bitmapSize,
++            sharpImage: sharpCGImage,
++            line: line,
++            textOriginX: textOriginX,
++            textOriginY: textOriginY,
++            halfLineWidth: max(1.0, lineWidth * 0.5)
++        )
++        self.lineAssets[index] = asset
++        if self.startsFromIsland && !UIAccessibility.isReduceMotionEnabled {
++            asset.prewarmGlyphsIfNeeded()
++        }
++        return asset
++    }
++
++    private func readingLayer(index: Int, asset: LineAsset) -> CALayer {
++        if let existing = self.readingLineLayers[index] {
++            return existing
++        }
++        let layer = CALayer()
++        layer.contents = asset.sharpImage
++        layer.contentsScale = UIScreenScale
++        layer.bounds = CGRect(origin: CGPoint(), size: asset.bitmapSize)
++        self.linesLayer.addSublayer(layer)
++        self.readingLineLayers[index] = layer
++        return layer
++    }
++
++    private func applyAbsorbingSlot(_ slot: AbsorbingLineSlot, index: Int, asset: LineAsset, progress p: CGFloat) {
++        let glyphs = asset.glyphs()
++        slot.ensureCapacity(glyphs.count)
++        slot.containerLayer.isHidden = false
++        slot.containerLayer.frame = self.bounds
++
++        if slot.lineIndex != index {
++            slot.lineIndex = index
++            for i in 0 ..< slot.glyphLayers.count {
++                let item = slot.glyphLayers[i]
++                if i < glyphs.count {
++                    let glyph = glyphs[i]
++                    let bounds = CGRect(origin: CGPoint(), size: glyph.size)
++                    item.rootLayer.isHidden = false
++                    item.rootLayer.bounds = bounds
++                    item.sharpLayer.frame = bounds
++                    item.blurLayer.frame = bounds
++                    item.sharpLayer.contents = glyph.sharpImage
++                    item.blurLayer.contents = glyph.blurImage
++                } else {
++                    item.rootLayer.isHidden = true
++                }
++            }
++        }
++
++        let viewCenterX = self.bounds.width * 0.5
++        let firstLineY = self.firstLineY
++        let absorptionSpan = max(1.0, firstLineY - self.islandBottomY)
++        let targetPoint = CGPoint(x: viewCenterX, y: max(4.0, self.topInset - 1.0))
++        let invActiveSpan = 1.0 / (1.0 - teleprompterMaxGlyphDelay)
++
++        for i in 0 ..< glyphs.count {
++            let glyph = glyphs[i]
++            let item = slot.glyphLayers[i]
++
++            let startX = viewCenterX + glyph.centerOffsetX
++            let scrollY = firstLineY - absorptionSpan * p + glyph.centerOffsetY
++            let q = max(0.0, min(1.0, (p - glyph.delay) * invActiveSpan))
++
++            if q <= 0.0 {
++                // Waiting for the center-outward suction wave: ride the scroll naturally so spacing to the next line holds.
++                item.rootLayer.position = CGPoint(x: startX, y: scrollY)
++                item.rootLayer.transform = CATransform3DIdentity
++                item.rootLayer.opacity = 1.0
++                item.sharpLayer.opacity = 1.0
++                item.blurLayer.opacity = 0.0
++                continue
++            }
++
++            // Cubic ease-in vertical suction + stronger X convergence along the quadratic Bézier arc so all glyphs
++            // visibly funnel into a single point right under the hardware Dynamic Island center before fading out.
++            let e = q * q * q
++            let oneMinusE = 1.0 - e
++            let eX = pow(q, 1.85)
++            let oneMinusEX = 1.0 - eX
++
++            let p0 = CGPoint(x: startX, y: scrollY)
++            // Control point sits above the glyph and slightly closer to the island center for an upward-inward arc.
++            let p1 = CGPoint(
++                x: p0.x + (targetPoint.x - p0.x) * 0.32,
++                y: targetPoint.y + (p0.y - targetPoint.y) * 0.22
++            )
++
++            let posX = oneMinusEX * oneMinusEX * p0.x + 2.0 * oneMinusEX * eX * p1.x + eX * eX * targetPoint.x
++            let posY = oneMinusE * oneMinusE * p0.y + 2.0 * oneMinusE * e * p1.y + e * e * targetPoint.y
++
++            let scale = 1.0 - 0.8 * e
++            let rotation = glyph.sideNorm * teleprompterMaxGlyphRotation * e
++
++            // Alpha fades 1 → 0 in the last third of q, combined with DynamicIslandBlurNode-style darkening near the island.
++            let alpha: CGFloat
++            if q > 0.72 {
++                let tail = (q - 0.72) / 0.28
++                let smoothTail = tail * tail * (3.0 - 2.0 * tail)
++                alpha = 1.0 - smoothTail
++            } else {
++                alpha = 1.0
++            }
++            let islandDarken = min(1.0, max(0.0, (q - 0.5) * 1.4))
++            let combinedOpacity = max(0.0, alpha * (1.0 - islandDarken * 0.45))
++
++            let blurT = Float(pow(q, 1.3))
++
++            item.rootLayer.position = CGPoint(x: posX, y: posY)
++            var transform = CGAffineTransform(rotationAngle: rotation)
++            transform = transform.scaledBy(x: scale, y: scale)
++            item.rootLayer.transform = CATransform3DMakeAffineTransform(transform)
++            item.rootLayer.opacity = Float(combinedOpacity)
++            item.sharpLayer.opacity = 1.0 - blurT
++            item.blurLayer.opacity = blurT
++        }
++    }
++
++    func updateOffset(_ offset: CGFloat) {
++        self.offset = max(0.0, min(self.maximumOffset, offset))
++
++        guard let width = self.linesWidth, !self.lines.isEmpty else {
++            return
++        }
++
++        let firstLineY = self.firstLineY
++        let islandBottomY = self.islandBottomY
++        let absorptionZoneHeight = max(1.0, firstLineY - islandBottomY)
++        let visibleMinY = islandBottomY
++        let visibleMaxY = self.bounds.height + teleprompterLineHeight
++
++        let minIndex = max(0, Int(((visibleMinY - firstLineY + self.offset) / teleprompterLineHeight).rounded(.down)))
++        let maxIndex = min(self.lines.count - 1, Int(((visibleMaxY - firstLineY + self.offset) / teleprompterLineHeight).rounded(.up)))
++
++        let useIslandAbsorption = self.startsFromIsland && !UIAccessibility.isReduceMotionEnabled
++
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++
++        for (index, layer) in self.readingLineLayers where index < minIndex || index > maxIndex {
++            layer.removeFromSuperlayer()
++            self.readingLineLayers.removeValue(forKey: index)
++        }
++
++        var absorbingQueue: [(index: Int, asset: LineAsset, y: CGFloat, progress: CGFloat)] = []
++
++        if minIndex <= maxIndex {
++            for index in minIndex ... maxIndex {
++                let y = firstLineY + CGFloat(index) * teleprompterLineHeight - self.offset
++                if y <= islandBottomY {
++                    self.readingLineLayers[index]?.isHidden = true
++                    continue
++                }
++
++                guard let asset = self.lineAsset(index: index, width: width) else {
++                    continue
++                }
++
++                if y < firstLineY {
++                    let p = max(0.0, min(1.0, (firstLineY - y) / absorptionZoneHeight))
++                    if useIslandAbsorption && absorbingQueue.count < self.absorbingSlots.count {
++                        self.readingLineLayers[index]?.isHidden = true
++                        absorbingQueue.append((index: index, asset: asset, y: y, progress: p))
++                    } else {
++                        // Reduce Motion (or non-island fallback): simple fade out with zero distortion.
++                        let layer = self.readingLayer(index: index, asset: asset)
++                        let eased = p * p * (3.0 - 2.0 * p)
++                        layer.isHidden = false
++                        layer.position = CGPoint(x: self.bounds.width * 0.5, y: y)
++                        layer.opacity = Float(1.0 - eased)
++                        layer.transform = CATransform3DIdentity
++                    }
++                } else {
++                    // Active reading line and everything below: completely flat and untouched.
++                    let layer = self.readingLayer(index: index, asset: asset)
++                    layer.isHidden = false
++                    layer.position = CGPoint(x: self.bounds.width * 0.5, y: y)
++                    layer.opacity = 1.0
++                    layer.transform = CATransform3DIdentity
++                }
++            }
++        }
++
++        // Reuse slots attached to the same line index across frames so contentsRect/images stay bound without churn.
++        var assignedSlotIndices = Set<Int>()
++        var remainingItems: [(index: Int, asset: LineAsset, y: CGFloat, progress: CGFloat)] = []
++
++        for item in absorbingQueue {
++            if let existingSlotIndex = self.absorbingSlots.indices.first(where: { !assignedSlotIndices.contains($0) && self.absorbingSlots[$0].lineIndex == item.index }) {
++                assignedSlotIndices.insert(existingSlotIndex)
++                self.applyAbsorbingSlot(self.absorbingSlots[existingSlotIndex], index: item.index, asset: item.asset, progress: item.progress)
++            } else {
++                remainingItems.append(item)
++            }
++        }
++
++        for item in remainingItems {
++            if let freeSlotIndex = self.absorbingSlots.indices.first(where: { !assignedSlotIndices.contains($0) }) {
++                assignedSlotIndices.insert(freeSlotIndex)
++                self.applyAbsorbingSlot(self.absorbingSlots[freeSlotIndex], index: item.index, asset: item.asset, progress: item.progress)
++            }
++        }
++
++        for slotIndex in self.absorbingSlots.indices where !assignedSlotIndices.contains(slotIndex) {
++            self.absorbingSlots[slotIndex].containerLayer.isHidden = true
++        }
++
++        CATransaction.commit()
++    }
++}
++
++/// The teleprompter: a black surface that grows out of the Dynamic Island and scrolls a script up into it.
++final class ChatTeleprompterIslandNode: ASDisplayNode {
++    private let shadowView: UIView
++    private let surfaceView: UIView
++    private let contentView: UIView
++    private let gestureView: UIView
++    private let textView: ChatTeleprompterTextView
++    private let pauseIndicatorView: UIImageView
++    private let closeButton: HighlightTrackingButtonNode
++    private let speedButton: HighlightTrackingButtonNode
++
++    private var geometry: ChatTeleprompterIslandGeometry?
++    private(set) var isExpanded: Bool = false
++
++    /// The expanded surface covers the status bar's row, which must be hidden meanwhile.
++    var coversStatusBar: Bool {
++        return self.geometry?.startsFromIsland ?? false
++    }
++
++    private var displayLink: SharedDisplayLinkDriver.Link?
++    private var isPaused: Bool = false
++    private var isDragging: Bool = false
++    private var scrollStartTimestamp: Double = 0.0
++    private var pendingScrollStartDelay: Double?
++    private var speedFactor: CGFloat = 1.0
++    /// 0 stopped, 1 at full speed: eased, so that pausing and resuming never jerk the text.
++    private var motionFraction: CGFloat = 0.0
++
++    private var impactFeedback: HapticFeedback?
++
++    var closePressed: (() -> Void)?
++
++    init(text: String, strings: PresentationStrings) {
++        self.shadowView = UIView()
++        self.surfaceView = UIView()
++        self.contentView = UIView()
++        self.gestureView = UIView()
++        self.textView = ChatTeleprompterTextView(text: text)
++        self.pauseIndicatorView = UIImageView()
++        self.closeButton = HighlightTrackingButtonNode()
++        self.speedButton = HighlightTrackingButtonNode()
++
++        super.init()
++
++        self.shadowView.isUserInteractionEnabled = false
++        self.shadowView.backgroundColor = .black
++        self.shadowView.layer.cornerCurve = .continuous
++        self.shadowView.layer.shadowColor = UIColor.black.cgColor
++        self.shadowView.layer.shadowOpacity = 0.0
++        self.shadowView.layer.shadowRadius = 16.0
++        self.shadowView.layer.shadowOffset = CGSize(width: 0.0, height: 4.0)
++
++        // Assigned backgrounds: a layer that renders nothing receives no real touches.
++        self.surfaceView.backgroundColor = .black
++        self.surfaceView.layer.cornerCurve = .continuous
++        self.surfaceView.clipsToBounds = true
++        self.gestureView.backgroundColor = .black
++
++        self.contentView.alpha = 0.0
++
++        let buttonColor = UIColor(white: 1.0, alpha: 0.14)
++
++        self.pauseIndicatorView.alpha = 0.0
++        self.pauseIndicatorView.isUserInteractionEnabled = false
++        self.pauseIndicatorView.image = generateImage(CGSize(width: teleprompterSpeedButtonWidth, height: teleprompterButtonHeight), rotatedContext: { size, context in
++            context.clear(CGRect(origin: CGPoint(), size: size))
++            context.setFillColor(buttonColor.cgColor)
++            context.addPath(UIBezierPath(roundedRect: CGRect(origin: CGPoint(), size: size), cornerRadius: size.height * 0.5).cgPath)
++            context.fillPath()
++            context.setFillColor(UIColor(white: 1.0, alpha: 0.85).cgColor)
++            let barWidth: CGFloat = 2.6
++            let barHeight: CGFloat = 10.5
++            let barGap: CGFloat = 3.2
++            let startX = (size.width - (barWidth * 2.0 + barGap)) * 0.5
++            let startY = (size.height - barHeight) * 0.5
++            for x in [startX, startX + barWidth + barGap] {
++                context.addPath(UIBezierPath(roundedRect: CGRect(x: x, y: startY, width: barWidth, height: barHeight), cornerRadius: 1.2).cgPath)
++            }
++            context.fillPath()
++        })
++
++        self.closeButton.setImage(generateImage(CGSize(width: teleprompterButtonHeight, height: teleprompterButtonHeight), rotatedContext: { size, context in
++            context.clear(CGRect(origin: CGPoint(), size: size))
++            context.setFillColor(buttonColor.cgColor)
++            context.fillEllipse(in: CGRect(origin: CGPoint(), size: size))
++            context.setStrokeColor(UIColor(white: 1.0, alpha: 0.8).cgColor)
++            context.setLineWidth(1.66)
++            context.setLineCap(.round)
++            context.move(to: CGPoint(x: 10.0, y: 10.0))
++            context.addLine(to: CGPoint(x: 18.0, y: 18.0))
++            context.move(to: CGPoint(x: 18.0, y: 10.0))
++            context.addLine(to: CGPoint(x: 10.0, y: 18.0))
++            context.strokePath()
++        }), for: [])
++        self.closeButton.accessibilityLabel = strings.Common_Close
++        self.closeButton.hitTestSlop = UIEdgeInsets(top: -8.0, left: -8.0, bottom: -8.0, right: -8.0)
++
++        self.speedButton.setBackgroundImage(generateStretchableFilledCircleImage(diameter: teleprompterButtonHeight, color: buttonColor), for: [])
++        self.speedButton.hitTestSlop = UIEdgeInsets(top: -8.0, left: -8.0, bottom: -8.0, right: -8.0)
++        self.updateSpeedTitle()
++
++        for button in [self.closeButton, self.speedButton] {
++            button.highligthedChanged = { [weak button] highlighted in
++                guard let button else {
++                    return
++                }
++                if highlighted {
++                    button.layer.removeAnimation(forKey: "opacity")
++                    button.alpha = 0.4
++                } else {
++                    button.alpha = 1.0
++                    button.layer.animateAlpha(from: 0.4, to: 1.0, duration: 0.2)
++                }
++            }
++        }
++        self.closeButton.addTarget(self, action: #selector(self.closeButtonPressed), forControlEvents: .touchUpInside)
++        self.speedButton.addTarget(self, action: #selector(self.speedButtonPressed), forControlEvents: .touchUpInside)
++    }
++
++    deinit {
++        self.displayLink?.invalidate()
++    }
++
++    override func didLoad() {
++        super.didLoad()
++
++        self.view.addSubview(self.shadowView)
++        self.view.addSubview(self.surfaceView)
++        self.surfaceView.addSubview(self.contentView)
++        self.contentView.addSubview(self.gestureView)
++        self.contentView.addSubview(self.textView)
++        self.contentView.addSubview(self.pauseIndicatorView)
++        self.contentView.addSubview(self.closeButton.view)
++        self.contentView.addSubview(self.speedButton.view)
++
++        self.gestureView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.tapGesture(_:))))
++        let panRecognizer = UIPanGestureRecognizer(target: self, action: #selector(self.panGesture(_:)))
++        panRecognizer.maximumNumberOfTouches = 1
++        self.gestureView.addGestureRecognizer(panRecognizer)
++    }
++
++    /// Only the surface takes touches; everything else on the screen stays with the recording controls.
++    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++        guard self.isExpanded, self.surfaceView.frame.contains(point) else {
++            return nil
++        }
++        return super.hitTest(point, with: event)
++    }
++
++    func updateLayout(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
++        let geometry = ChatTeleprompterIslandGeometry(layout: layout)
++        if self.geometry == geometry {
++            return
++        }
++        self.geometry = geometry
++
++        self.applySurfaceFrame(geometry: geometry, transition: transition)
++
++        // Laid out at its expanded size once; the surface's morph only clips it.
++        let contentSize = geometry.expandedFrame.size
++        let scriptSize = CGSize(width: contentSize.width, height: geometry.scriptHeight)
++        let buttonY = contentSize.height - teleprompterButtonInset - teleprompterButtonHeight
++        self.contentView.bounds = CGRect(origin: CGPoint(), size: contentSize)
++        self.gestureView.frame = CGRect(origin: CGPoint(), size: contentSize)
++        self.textView.frame = CGRect(origin: CGPoint(), size: scriptSize)
++        self.textView.updateLayout(size: scriptSize, topInset: geometry.contentTopInset, fadeBottomY: buttonY - 4.0, startsFromIsland: geometry.startsFromIsland)
++
++        let speedButtonFrame = CGRect(x: contentSize.width - teleprompterButtonInset - teleprompterSpeedButtonWidth, y: buttonY, width: teleprompterSpeedButtonWidth, height: teleprompterButtonHeight)
++        self.closeButton.frame = CGRect(x: teleprompterButtonInset, y: buttonY, width: teleprompterButtonHeight, height: teleprompterButtonHeight)
++        self.speedButton.frame = speedButtonFrame
++        self.pauseIndicatorView.frame = speedButtonFrame
++    }
++
++    private func surfaceCornerRadius(geometry: ChatTeleprompterIslandGeometry) -> CGFloat {
++        if !self.isExpanded && geometry.startsFromIsland {
++            return geometry.collapsedFrame.height * 0.5
++        }
++        return teleprompterExpandedCornerRadius
++    }
++
++    private func applySurfaceFrame(geometry: ChatTeleprompterIslandGeometry, transition: ContainedViewLayoutTransition) {
++        let frame = self.isExpanded ? geometry.expandedFrame : geometry.collapsedFrame
++        let cornerRadius = self.surfaceCornerRadius(geometry: geometry)
++        for view in [self.shadowView, self.surfaceView] {
++            transition.updateFrame(view: view, frame: frame)
++            transition.updateCornerRadius(layer: view.layer, cornerRadius: cornerRadius)
++        }
++        // The content hangs from the surface's top edge, centered, at every size of the surface.
++        transition.updatePosition(layer: self.contentView.layer, position: CGPoint(x: frame.width * 0.5, y: geometry.expandedFrame.height * 0.5))
++    }
++
++    /// Grows out of the island, wider first and then taller, with a slight bounce; the script fades in once the
++    /// surface is most of the way open and starts scrolling once it has settled.
++    func expand() {
++        guard !self.isExpanded, let geometry = self.geometry else {
++            return
++        }
++        self.isExpanded = true
++
++        let widthSpring = teleprompterExpandWidthSpring
++        let heightSpring = teleprompterExpandHeightSpring
++        self.morph(geometry: geometry, widthSpring: widthSpring, heightSpring: heightSpring, cutAtArrival: false, completion: nil)
++        self.animateShadowOpacity(to: 0.25, duration: 0.3)
++
++        let textDelay = heightSpring.delay + heightSpring.time(toReach: teleprompterTextAppearFraction)
++        let contentLayer = self.contentView.layer
++        let contentAlpha = CGFloat(contentLayer.presentation()?.opacity ?? 0.0)
++        contentLayer.removeAnimation(forKey: "opacity")
++        self.contentView.alpha = 1.0
++        let fadeIn = CABasicAnimation(keyPath: "opacity")
++        fadeIn.fromValue = contentAlpha as NSNumber
++        fadeIn.toValue = 1.0 as NSNumber
++        fadeIn.duration = 0.2
++        fadeIn.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
++        teleprompterAddAnimation(fadeIn, to: contentLayer, key: "opacity", delay: textDelay)
++        let rise = CABasicAnimation(keyPath: "position.y")
++        rise.fromValue = teleprompterTextAppearOffset as NSNumber
++        rise.toValue = 0.0 as NSNumber
++        rise.duration = 0.28
++        rise.isAdditive = true
++        rise.timingFunction = CAMediaTimingFunction(name: .easeOut)
++        teleprompterAddAnimation(rise, to: contentLayer, key: "teleprompterRise", delay: textDelay)
++
++        self.motionFraction = 0.0
++        // Counted from the first frame drawn after this call, as the animations above are: the screen presented with the
++        // surface can hold the main thread for a few hundred milliseconds before the transaction commits.
++        self.scrollStartTimestamp = .greatestFiniteMagnitude
++        self.pendingScrollStartDelay = heightSpring.delay + heightSpring.settlingTime + teleprompterSettleDelay
++        let displayLink = SharedDisplayLinkDriver.shared.add(framesPerSecond: .max, { [weak self] duration in
++            self?.advance(duration: duration)
++        })
++        self.displayLink = displayLink
++    }
++
++    /// Returns into the island: the script fades out first, then the surface springs back, shorter first and then
++    /// narrower. The script's position is kept, so a later `expand` continues from it.
++    func collapse(completion: @escaping () -> Void) {
++        guard self.isExpanded, let geometry = self.geometry else {
++            completion()
++            return
++        }
++        self.isExpanded = false
++        self.displayLink?.invalidate()
++        self.displayLink = nil
++
++        let contentAlpha = CGFloat(self.contentView.layer.presentation()?.opacity ?? self.contentView.layer.opacity)
++        self.contentView.alpha = 0.0
++        self.contentView.layer.animateAlpha(from: contentAlpha, to: 0.0, duration: teleprompterTextDisappearDuration)
++
++        self.animateShadowOpacity(to: 0.0, duration: 0.25)
++        // Each axis stops when it first reaches the island: its bounce would be smaller than the island and hidden by it.
++        self.morph(geometry: geometry, widthSpring: teleprompterCollapseWidthSpring, heightSpring: teleprompterCollapseHeightSpring, cutAtArrival: true, completion: { [weak self] in
++            guard let self, !self.isExpanded else {
++                return
++            }
++            completion()
++        })
++    }
++
++    private func animateShadowOpacity(to opacity: Float, duration: Double) {
++        let layer = self.shadowView.layer
++        let previousOpacity = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
++        layer.shadowOpacity = opacity
++        layer.animate(from: previousOpacity as NSNumber, to: opacity as NSNumber, keyPath: "shadowOpacity", timingFunction: CAMediaTimingFunctionName.easeInEaseOut.rawValue, duration: duration)
++    }
++
++    /// Springs the surface to its current state from wherever it is drawn now: its width and horizontal position on one
++    /// spring, its height, vertical position and corners on another. The top edge stays where it is, since the
++    /// vertical position moves by half the height.
++    private func morph(geometry: ChatTeleprompterIslandGeometry, widthSpring: ChatTeleprompterSpring, heightSpring: ChatTeleprompterSpring, cutAtArrival: Bool, completion: (() -> Void)?) {
++        struct Values {
++            let position: CGPoint
++            let size: CGSize
++            let cornerRadius: CGFloat
++
++            init(layer: CALayer) {
++                self.position = layer.position
++                self.size = layer.bounds.size
++                self.cornerRadius = layer.cornerRadius
++            }
++        }
++
++        let surfaceLayers = [self.shadowView.layer, self.surfaceView.layer]
++        let previousValues = surfaceLayers.map { Values(layer: $0.presentation() ?? $0) }
++        let contentLayer = self.contentView.layer
++        let previousContentPosition = (contentLayer.presentation() ?? contentLayer).position
++
++        self.applySurfaceFrame(geometry: geometry, transition: .immediate)
++
++        func animate(layer: CALayer, keyPath: String, from: CGFloat, to: CGFloat, spring: ChatTeleprompterSpring) {
++            let angularFrequency = 2.0 * Double.pi / spring.response
++            let animation = CASpringAnimation(keyPath: keyPath)
++            animation.mass = 1.0
++            animation.stiffness = CGFloat(angularFrequency * angularFrequency)
++            animation.damping = CGFloat(2.0 * spring.dampingRatio * angularFrequency)
++            animation.duration = cutAtArrival ? spring.time(toReach: 1.0) : animation.settlingDuration
++            animation.fromValue = from as NSNumber
++            animation.toValue = to as NSNumber
++            teleprompterAddAnimation(animation, to: layer, key: keyPath, delay: spring.delay)
++        }
++
++        CATransaction.begin()
++        if let completion {
++            CATransaction.setCompletionBlock(completion)
++        }
++        for (layer, previous) in zip(surfaceLayers, previousValues) {
++            layer.removeAnimation(forKey: "position")
++            layer.removeAnimation(forKey: "bounds")
++            let current = Values(layer: layer)
++            animate(layer: layer, keyPath: "bounds.size.width", from: previous.size.width, to: current.size.width, spring: widthSpring)
++            animate(layer: layer, keyPath: "position.x", from: previous.position.x, to: current.position.x, spring: widthSpring)
++            animate(layer: layer, keyPath: "bounds.size.height", from: previous.size.height, to: current.size.height, spring: heightSpring)
++            animate(layer: layer, keyPath: "position.y", from: previous.position.y, to: current.position.y, spring: heightSpring)
++            animate(layer: layer, keyPath: "cornerRadius", from: previous.cornerRadius, to: current.cornerRadius, spring: heightSpring)
++        }
++        contentLayer.removeAnimation(forKey: "position")
++        animate(layer: contentLayer, keyPath: "position.x", from: previousContentPosition.x, to: contentLayer.position.x, spring: widthSpring)
++        animate(layer: contentLayer, keyPath: "position.y", from: previousContentPosition.y, to: contentLayer.position.y, spring: heightSpring)
++        CATransaction.commit()
++    }
++
++    private func advance(duration: CGFloat) {
++        if let pendingScrollStartDelay = self.pendingScrollStartDelay {
++            self.pendingScrollStartDelay = nil
++            self.scrollStartTimestamp = CACurrentMediaTime() + pendingScrollStartDelay * UIView.animationDurationFactor()
++        }
++        let isMoving = !self.isPaused && !self.isDragging && CACurrentMediaTime() >= self.scrollStartTimestamp
++        if self.isDragging {
++            self.motionFraction = 0.0
++            return
++        }
++
++        // A late frame must not make the text leap.
++        let duration = min(duration, 1.0 / 20.0)
++        let target: CGFloat = isMoving ? 1.0 : 0.0
++        self.motionFraction += (target - self.motionFraction) * min(1.0, duration * 7.0)
++        if !isMoving && self.motionFraction < 0.01 {
++            self.motionFraction = 0.0
++            return
++        }
++        if self.textView.offset < self.textView.maximumOffset {
++            self.textView.updateOffset(self.textView.offset + teleprompterPointsPerSecond * self.speedFactor * self.motionFraction * duration)
++        }
++    }
++
++    private func impact(_ style: ImpactHapticFeedbackStyle) {
++        let feedback: HapticFeedback
++        if let current = self.impactFeedback {
++            feedback = current
++        } else {
++            feedback = HapticFeedback()
++            self.impactFeedback = feedback
++        }
++        feedback.impact(style)
++    }
++
++    @objc private func tapGesture(_ recognizer: UITapGestureRecognizer) {
++        guard case .ended = recognizer.state else {
++            return
++        }
++        self.setPaused(!self.isPaused)
++    }
++
++    private func setPaused(_ paused: Bool) {
++        self.isPaused = paused
++        self.impact(.light)
++
++        self.speedButton.isUserInteractionEnabled = !paused
++
++        let targetTextAlpha: CGFloat = paused ? 0.5 : 1.0
++        let previousTextAlpha = CGFloat(self.textView.layer.presentation()?.opacity ?? self.textView.layer.opacity)
++        self.textView.layer.removeAnimation(forKey: "opacity")
++        self.textView.alpha = targetTextAlpha
++        self.textView.layer.animateAlpha(from: previousTextAlpha, to: targetTextAlpha, duration: 0.2)
++
++        let targetPauseAlpha: CGFloat = paused ? 1.0 : 0.0
++        let previousPauseAlpha = CGFloat(self.pauseIndicatorView.layer.presentation()?.opacity ?? self.pauseIndicatorView.layer.opacity)
++        self.pauseIndicatorView.layer.removeAnimation(forKey: "opacity")
++        self.pauseIndicatorView.alpha = targetPauseAlpha
++        self.pauseIndicatorView.layer.animateAlpha(from: previousPauseAlpha, to: targetPauseAlpha, duration: 0.2)
++
++        let targetSpeedAlpha: CGFloat = paused ? 0.0 : 1.0
++        let previousSpeedAlpha = CGFloat(self.speedButton.layer.presentation()?.opacity ?? self.speedButton.layer.opacity)
++        self.speedButton.layer.removeAnimation(forKey: "opacity")
++        self.speedButton.alpha = targetSpeedAlpha
++        self.speedButton.layer.animateAlpha(from: previousSpeedAlpha, to: targetSpeedAlpha, duration: 0.2)
++    }
++
++    @objc private func panGesture(_ recognizer: UIPanGestureRecognizer) {
++        switch recognizer.state {
++        case .began:
++            self.isDragging = true
++            recognizer.setTranslation(CGPoint(), in: self.gestureView)
++        case .changed:
++            let translation = recognizer.translation(in: self.gestureView)
++            recognizer.setTranslation(CGPoint(), in: self.gestureView)
++            self.textView.updateOffset(self.textView.offset - translation.y)
++        case .ended, .cancelled, .failed:
++            self.isDragging = false
++        default:
++            break
++        }
++    }
++
++    @objc private func closeButtonPressed() {
++        self.closePressed?()
++    }
++
++    @objc private func speedButtonPressed() {
++        self.speedFactor = self.speedFactor == 1.0 ? 1.5 : 1.0
++        self.updateSpeedTitle()
++        self.impact(.light)
++    }
++
++    private func updateSpeedTitle() {
++        self.speedButton.setTitle(self.speedFactor == 1.0 ? "1×" : "1.5×", with: Font.semibold(13.0), with: UIColor(white: 1.0, alpha: 0.8), for: [])
++    }
++}
